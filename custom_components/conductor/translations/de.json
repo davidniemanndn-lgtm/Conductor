@@ -1,0 +1,193 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "PC hinzufügen",
+        "description": "Installiere den Conductor Agent auf dem PC mit windows\\install.ps1. Das Skript zeigt Host, Port und Schlüssel an.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "key": "Schlüssel"
+        },
+        "data_description": {
+          "host": "IP-Adresse oder Name des PCs.",
+          "key": "Wird am Ende von install.ps1 angezeigt."
+        }
+      },
+      "reconfigure": {
+        "title": "Verbindung ändern",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "key": "Schlüssel"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Schlüssel abgelehnt",
+        "description": "Der Agent auf {name} akzeptiert den Schlüssel nicht mehr. Gib den aktuellen Schlüssel ein.",
+        "data": {
+          "key": "Schlüssel"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Agent nicht erreichbar. Ist der PC an, läuft der Dienst und ist der Port in der Firewall offen?",
+      "invalid_auth": "Der Schlüssel ist falsch.",
+      "clock_skew": "Die Uhren von Home Assistant und PC weichen um mehr als 5 Minuten voneinander ab.",
+      "unknown": "Unerwarteter Fehler, siehe Protokoll."
+    },
+    "abort": {
+      "already_configured": "Dieser PC ist bereits eingerichtet.",
+      "reauth_successful": "Schlüssel aktualisiert.",
+      "reconfigure_successful": "Verbindung aktualisiert.",
+      "wrong_device": "Diese Adresse gehört zu einem anderen PC."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Optionen",
+        "data": {
+          "watched_programs": "Überwachte Programme",
+          "shutdown_delay": "Verzögerung beim Herunterfahren",
+          "shutdown_message": "Meldung am PC",
+          "force": "Programme zwangsweise schließen",
+          "broadcast_address": "Broadcast-Adresse für Wake-on-LAN"
+        },
+        "data_description": {
+          "watched_programs": "Prozessnamen durch Kommas getrennt, z. B. excel, winword, notepad.",
+          "shutdown_delay": "Sekunden, die der Benutzer am PC bis zum Herunterfahren hat. Die Knöpfe verwenden diesen Wert.",
+          "force": "Ungespeicherte Arbeit geht verloren. Ohne diese Option können Programme mit ungespeicherter Arbeit das Herunterfahren aufhalten."
+        }
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "online": {
+        "name": "Online"
+      },
+      "user_logged_in": {
+        "name": "Benutzer angemeldet"
+      },
+      "waiting_for_input": {
+        "name": "Wartet auf Eingabe"
+      },
+      "shutdown_pending": {
+        "name": "Herunterfahren geplant"
+      },
+      "remote_desktop_session": {
+        "name": "Remotedesktop-Sitzung"
+      },
+      "remote_desktop_enabled": {
+        "name": "Remotedesktop aktiviert"
+      },
+      "watched_programs_running": {
+        "name": "Überwachte Programme laufen"
+      }
+    },
+    "sensor": {
+      "user": {
+        "name": "Benutzer"
+      },
+      "idle_time": {
+        "name": "Inaktiv seit"
+      },
+      "windows": {
+        "name": "Offene Fenster"
+      },
+      "cpu": {
+        "name": "CPU-Last"
+      },
+      "memory": {
+        "name": "Arbeitsspeicher belegt"
+      },
+      "system_disk": {
+        "name": "Systemlaufwerk belegt"
+      },
+      "boot_time": {
+        "name": "Letzter Start"
+      },
+      "shutdown_at": {
+        "name": "Herunterfahren um"
+      },
+      "os": {
+        "name": "Betriebssystem"
+      },
+      "ip_address": {
+        "name": "IP-Adresse"
+      },
+      "agent_version": {
+        "name": "Agent-Version"
+      }
+    },
+    "button": {
+      "shutdown": {
+        "name": "Herunterfahren"
+      },
+      "restart": {
+        "name": "Neu starten"
+      },
+      "abort": {
+        "name": "Herunterfahren abbrechen"
+      },
+      "wake": {
+        "name": "Aufwecken"
+      }
+    }
+  },
+  "exceptions": {
+    "unreachable": {
+      "message": "PC nicht erreichbar: {error}"
+    },
+    "clock_skew": {
+      "message": "Die Uhren von Home Assistant und PC weichen um mehr als 5 Minuten voneinander ab."
+    },
+    "command_failed": {
+      "message": "Befehl fehlgeschlagen: {error}"
+    },
+    "wake_failed": {
+      "message": "Wake-on-LAN fehlgeschlagen: {error}"
+    },
+    "unknown_device": {
+      "message": "{device_id} ist kein Conductor-PC."
+    }
+  },
+  "services": {
+    "power": {
+      "name": "Herunterfahren, neu starten oder abbrechen",
+      "description": "Sendet einen Energiebefehl an einen oder mehrere PCs.",
+      "fields": {
+        "device_id": {
+          "name": "PC",
+          "description": "Die zu steuernden PCs."
+        },
+        "action": {
+          "name": "Aktion",
+          "description": "shutdown, restart oder abort."
+        },
+        "delay": {
+          "name": "Verzögerung",
+          "description": "Sekunden bis zur Ausführung. Standard aus den Optionen."
+        },
+        "message": {
+          "name": "Meldung",
+          "description": "Wird dem Benutzer am PC angezeigt."
+        },
+        "force": {
+          "name": "Erzwingen",
+          "description": "Programme auch mit ungespeicherter Arbeit schließen."
+        }
+      }
+    }
+  },
+  "selector": {
+    "action": {
+      "options": {
+        "shutdown": "Herunterfahren",
+        "restart": "Neu starten",
+        "abort": "Abbrechen"
+      }
+    }
+  }
+}

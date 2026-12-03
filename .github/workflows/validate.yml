@@ -1,0 +1,98 @@
+name: Validate
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Python tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install pytest-homeassistant-custom-component
+      - run: pytest -q
+
+  hassfest:
+    name: Hassfest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: home-assistant/actions/hassfest@master
+
+  hacs:
+    name: HACS
+    runs-on: ubuntu-latest
+    steps:
+      - uses: hacs/action@main
+        with:
+          category: integration
+          ignore: brands
+
+  windows:
+    name: Windows agent
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Files in windows/ are ASCII
+        shell: powershell
+        run: |
+          $bad = Get-ChildItem windows -File | Where-Object {
+            [IO.File]::ReadAllBytes($_.FullName) | Where-Object { $_ -gt 127 } | Select-Object -First 1
+          }
+          if ($bad) { $bad | ForEach-Object { Write-Host "Non-ASCII: $($_.Name)" }; exit 1 }
+
+      - name: Install agent
+        shell: powershell
+        run: |
+          $PSVersionTable.PSVersion
+          .\windows\install.ps1 -Key "ci-test-key-0123456789abcdef" -EnableRdp
+          Get-Service ConductorAgent | Format-List Name, Status, StartType
+          Get-ScheduledTask -TaskPath "\Conductor\" | Format-List TaskName, State
+
+      - name: Run helper once in this session
+        shell: powershell
+        run: |
+          $p = Start-Process "$env:ProgramFiles\Conductor\ConductorHelper.exe" -ArgumentList "--once" `
+            -Wait -PassThru -NoNewWindow -RedirectStandardOutput helper.json
+          Get-Content helper.json
+          "Exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { exit 1 }
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Query agent with the Home Assistant client
+        shell: powershell
+        run: |
+          pip install aiohttp
+          python tests\windows_smoke.py "ci-test-key-0123456789abcdef" 8765
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Reinstall keeps key
+        shell: powershell
+        run: |
+          .\windows\install.ps1 | Out-Host
+          $key = (Get-ItemProperty HKLM:\SOFTWARE\Conductor).Key
+          if ($key -ne "ci-test-key-0123456789abcdef") { throw "Key changed on reinstall" }
+
+      - name: Agent log
+        if: always()
+        shell: powershell
+        run: Get-Content "$env:ProgramData\Conductor\agent.log" -ErrorAction SilentlyContinue
+
+      - name: Uninstall
+        shell: powershell
+        run: |
+          .\windows\uninstall.ps1
+          if (Get-Service ConductorAgent -ErrorAction SilentlyContinue) { throw "Service still installed" }
+          if (Test-Path "$env:ProgramFiles\Conductor") { throw "Install folder still there" }
