@@ -47,19 +47,60 @@
     "step": {
       "init": {
         "title": "Options",
-        "data": {
-          "watched_programs": "Watched programs",
-          "shutdown_delay": "Shutdown delay",
-          "shutdown_message": "Message on the PC",
-          "force": "Force programs to close",
-          "broadcast_address": "Wake-on-LAN broadcast address"
-        },
-        "data_description": {
-          "watched_programs": "Process names separated by commas, e.g. excel, winword, notepad.",
-          "shutdown_delay": "Seconds the user at the PC has before it shuts down. The buttons use this value.",
-          "force": "Unsaved work is lost. Without this, programs with unsaved work can stop the shutdown."
+        "description": "Shutdown, screenshot and power plug.",
+        "sections": {
+          "shutdown": {
+            "name": "Shutdown",
+            "data": {
+              "watched_programs": "Watched programs",
+              "wait_for_programs": "Wait for watched programs",
+              "max_wait_minutes": "Wait at most",
+              "shutdown_delay": "Shutdown delay",
+              "shutdown_message": "Message on the PC",
+              "force": "Force programs to close"
+            },
+            "data_description": {
+              "watched_programs": "Process names separated by commas, e.g. excel, winword, notepad.",
+              "wait_for_programs": "While one of them runs, the shutdown is held back until it is closed.",
+              "max_wait_minutes": "0 = wait without limit. Afterwards the PC shuts down anyway.",
+              "shutdown_delay": "Seconds the user at the PC has before it shuts down. The buttons use this value.",
+              "force": "Unsaved work is lost. Without this, programs with unsaved work can stop the shutdown."
+            }
+          },
+          "screen": {
+            "name": "Screenshot",
+            "data": {
+              "screenshot_width": "Width"
+            },
+            "data_description": {
+              "screenshot_width": "Larger images take longer to transfer."
+            }
+          },
+          "power_plug": {
+            "name": "Power plug",
+            "description": "Starts the PC by switching the plug off and on (BIOS: power on after AC loss) and cuts the power after shutdown.",
+            "data": {
+              "plug_switch": "Plug",
+              "power_sensor": "Power sensor",
+              "power_threshold": "PC is off below",
+              "power_hold_seconds": "Below for at least",
+              "min_off_seconds": "Minimum off time",
+              "auto_off": "Switch off automatically",
+              "broadcast_address": "Wake-on-LAN broadcast address"
+            },
+            "data_description": {
+              "power_threshold": "Power the PC draws when it is off or in standby, plus a margin.",
+              "power_hold_seconds": "The power must stay below the threshold and the agent must be silent this long.",
+              "min_off_seconds": "Time between off and on so the power supply can discharge.",
+              "auto_off": "'Always' also cuts the power of a PC in sleep mode: unsaved work in sleep is lost.",
+              "plug_switch": "Leave empty to start with Wake-on-LAN."
+            }
+          }
         }
       }
+    },
+    "error": {
+      "power_sensor_required": "Automatic switch-off needs a power sensor."
     }
   },
   "entity": {
@@ -84,6 +125,9 @@
       },
       "watched_programs_running": {
         "name": "Watched programs running"
+      },
+      "disk_health": {
+        "name": "Drive health"
       }
     },
     "sensor": {
@@ -106,7 +150,7 @@
         "name": "System drive usage"
       },
       "boot_time": {
-        "name": "Last boot"
+        "name": "Running since"
       },
       "shutdown_at": {
         "name": "Shutdown at"
@@ -119,6 +163,34 @@
       },
       "agent_version": {
         "name": "Agent version"
+      },
+      "power_state": {
+        "name": "Power state",
+        "state": {
+          "on": "On",
+          "shutdown_pending": "Shutting down",
+          "waiting_for_programs": "Waiting for programs",
+          "unreachable": "Unreachable",
+          "standby": "Standby",
+          "discharging": "Discharging",
+          "off": "Off",
+          "starting": "Starting"
+        }
+      },
+      "memory_total": {
+        "name": "Installed memory"
+      },
+      "cpu_model": {
+        "name": "Processor"
+      },
+      "gpu": {
+        "name": "Graphics"
+      },
+      "model": {
+        "name": "Model"
+      },
+      "drive_free": {
+        "name": "Free space {drive}"
       }
     },
     "button": {
@@ -133,6 +205,14 @@
       },
       "wake": {
         "name": "Wake up"
+      },
+      "start": {
+        "name": "Start"
+      }
+    },
+    "camera": {
+      "screen": {
+        "name": "Screen"
       }
     }
   },
@@ -151,6 +231,12 @@
     },
     "unknown_device": {
       "message": "{device_id} is not a Conductor PC."
+    },
+    "already_on": {
+      "message": "The PC is already running."
+    },
+    "plug_unavailable": {
+      "message": "The plug {plug} is not available."
     }
   },
   "services": {
@@ -187,6 +273,13 @@
         "shutdown": "Shut down",
         "restart": "Restart",
         "abort": "Abort"
+      }
+    },
+    "auto_off": {
+      "options": {
+        "after_shutdown": "After a shutdown from Home Assistant",
+        "always": "Always when the PC is off",
+        "never": "Never"
       }
     }
   }

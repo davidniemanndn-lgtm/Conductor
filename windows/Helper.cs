@@ -1,10 +1,15 @@
 // Conductor Helper - runs invisibly in every interactive user session (scheduled task at logon).
 // Every few seconds it lists the visible top-level windows of the session, detects dialogs that
-// wait for input, and reports them to the Conductor Agent service over a named pipe.
-// C# 5 / .NET Framework 4, ASCII only.
+// wait for input, and reports them to the Conductor Agent service over a named pipe. A second,
+// permanent pipe connection receives commands from the service (screenshot of the main monitor).
+// Before sending anything the helper checks that the pipe server is ConductorAgent.exe from its
+// own install folder, so no other program can pose as the service. C# 5 / .NET Framework 4, ASCII only.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
@@ -16,22 +21,47 @@ namespace Conductor.Helper
 {
     internal static class Program
     {
-        public const string Version = "0.1.0";
+        public const string Version = "0.2.0";
         private const string PipeName = "ConductorHelper";
+        private const string CommandPipeName = "ConductorHelperCmd";
         private const int IntervalMs = 5000;
         private const int MaxWindows = 200;
         private const int MaxTitle = 260;
         private const int MaxText = 400;
 
+        private static string expectedServer;
+
         [STAThread]
         public static int Main(string[] args)
         {
             bool once = args.Length > 0 && args[0] == "--once";
+            bool screenshotTest = args.Length > 1 && args[0] == "--screenshot";
+            SetProcessDPIAware(); // otherwise the capture is cut off on scaled displays
+            expectedServer = Path.Combine(
+                Path.GetDirectoryName(Process.GetCurrentProcess().MainModule.FileName), "ConductorAgent.exe");
+
+            if (screenshotTest)
+            {
+                // Diagnostics: write a screenshot to a file.
+                Dictionary<string, object> r = Screenshot(1280, 70);
+                if (!(bool)r["ok"]) { Console.WriteLine(r["error"] + ": " + r["message"]); return 1; }
+                File.WriteAllBytes(args[1], Convert.FromBase64String((string)r["data"]));
+                Console.WriteLine(r["width"] + "x" + r["height"]);
+                return 0;
+            }
+
             bool created;
             using (Mutex mutex = new Mutex(true, @"Local\ConductorHelper", out created))
             {
                 if (!created && !once) return 0; // already running in this session
                 int ownPid = Process.GetCurrentProcess().Id;
+                if (!once)
+                {
+                    Thread commands = new Thread(CommandLoop);
+                    commands.IsBackground = true;
+                    commands.Name = "Commands";
+                    commands.Start();
+                }
                 while (true)
                 {
                     try
@@ -71,6 +101,7 @@ namespace Conductor.Helper
                 using (NamedPipeClientStream pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut))
                 {
                     pipe.Connect(2000);
+                    if (!IsGenuineServer(pipe)) return false;
                     byte[] bytes = Encoding.UTF8.GetBytes(json + "\n");
                     pipe.Write(bytes, 0, bytes.Length);
                     pipe.Flush();
@@ -87,6 +118,197 @@ namespace Conductor.Helper
             catch (IOException)
             {
                 return false;
+            }
+        }
+
+        // ---- Commands from the service ----
+
+        private static void CommandLoop()
+        {
+            JavaScriptSerializer json = Serializer();
+            json.MaxJsonLength = 16 * 1024 * 1024;
+            while (true)
+            {
+                try
+                {
+                    using (NamedPipeClientStream pipe = new NamedPipeClientStream(".", CommandPipeName, PipeDirection.InOut))
+                    {
+                        pipe.Connect(2000);
+                        if (!IsGenuineServer(pipe))
+                        {
+                            Thread.Sleep(30000);
+                            continue;
+                        }
+                        StreamReader reader = new StreamReader(pipe, new UTF8Encoding(false));
+                        WriteLine(pipe, "{\"version\":\"" + Version + "\"}");
+                        if (reader.ReadLine() == null) continue;
+                        while (true)
+                        {
+                            string line = reader.ReadLine();
+                            if (line == null) break;
+                            Dictionary<string, object> cmd = json.Deserialize<Dictionary<string, object>>(line);
+                            Dictionary<string, object> reply = Execute(cmd);
+                            object id;
+                            reply["id"] = cmd.TryGetValue("id", out id) ? id : 0;
+                            WriteLine(pipe, json.Serialize(reply));
+                        }
+                    }
+                }
+                catch (Exception)
+                {
+                    // Service not running or restarted: try again shortly.
+                }
+                Thread.Sleep(3000);
+            }
+        }
+
+        private static void WriteLine(Stream s, string text)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(text + "\n");
+            s.Write(bytes, 0, bytes.Length);
+            s.Flush();
+        }
+
+        private static Dictionary<string, object> Execute(Dictionary<string, object> cmd)
+        {
+            object name;
+            cmd.TryGetValue("cmd", out name);
+            if ((name as string) == "screenshot")
+            {
+                return Screenshot(IntArg(cmd, "max_width", 1280), IntArg(cmd, "quality", 70));
+            }
+            Dictionary<string, object> r = new Dictionary<string, object>();
+            r["ok"] = false;
+            r["error"] = "unknown_command";
+            return r;
+        }
+
+        private static int IntArg(Dictionary<string, object> d, string key, int fallback)
+        {
+            object v;
+            return d.TryGetValue(key, out v) && v is int ? (int)v : fallback;
+        }
+
+        // ---- Server verification ----
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe, out uint pid);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder name, ref int size);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+
+        /// <summary>True if the pipe server is ConductorAgent.exe from our install folder.</summary>
+        private static bool IsGenuineServer(NamedPipeClientStream pipe)
+        {
+            uint pid;
+            if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out pid)) return false;
+            IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (h == IntPtr.Zero) return false;
+            try
+            {
+                StringBuilder sb = new StringBuilder(1024);
+                int size = sb.Capacity;
+                if (!QueryFullProcessImageName(h, 0, sb, ref size)) return false;
+                return string.Equals(sb.ToString(), expectedServer, StringComparison.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                CloseHandle(h);
+            }
+        }
+
+        // ---- Screenshot of the main monitor ----
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll")]
+        private static extern int GetSystemMetrics(int index);
+
+        private const int SM_CXSCREEN = 0;
+        private const int SM_CYSCREEN = 1;
+
+        private static Dictionary<string, object> Screenshot(int maxWidth, int quality)
+        {
+            Dictionary<string, object> r = new Dictionary<string, object>();
+            try
+            {
+                // The primary monitor always starts at (0,0).
+                int w = GetSystemMetrics(SM_CXSCREEN);
+                int h = GetSystemMetrics(SM_CYSCREEN);
+                if (w <= 0 || h <= 0) throw new InvalidOperationException("no screen");
+                using (Bitmap full = new Bitmap(w, h, PixelFormat.Format24bppRgb))
+                {
+                    using (Graphics g = Graphics.FromImage(full))
+                    {
+                        g.CopyFromScreen(0, 0, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
+                    }
+                    int tw = Math.Min(w, Math.Max(160, maxWidth));
+                    int th = (int)Math.Round((double)h * tw / w);
+                    byte[] jpeg;
+                    if (tw == w)
+                    {
+                        jpeg = Jpeg(full, quality);
+                    }
+                    else
+                    {
+                        using (Bitmap small = new Bitmap(tw, th, PixelFormat.Format24bppRgb))
+                        {
+                            using (Graphics g = Graphics.FromImage(small))
+                            {
+                                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                                g.DrawImage(full, 0, 0, tw, th);
+                            }
+                            jpeg = Jpeg(small, quality);
+                        }
+                    }
+                    r["ok"] = true;
+                    r["format"] = "jpeg";
+                    r["width"] = tw;
+                    r["height"] = th;
+                    r["screen_width"] = w;
+                    r["screen_height"] = h;
+                    r["data"] = Convert.ToBase64String(jpeg);
+                }
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                // Locked workstation, UAC prompt or disconnected session: the desktop is not visible.
+                r["ok"] = false;
+                r["error"] = "screen_unavailable";
+                r["message"] = ex.Message;
+            }
+            catch (Exception ex)
+            {
+                r["ok"] = false;
+                r["error"] = "screenshot_failed";
+                r["message"] = ex.Message;
+            }
+            return r;
+        }
+
+        private static byte[] Jpeg(Bitmap bmp, int quality)
+        {
+            ImageCodecInfo codec = null;
+            foreach (ImageCodecInfo c in ImageCodecInfo.GetImageEncoders())
+            {
+                if (c.FormatID == ImageFormat.Jpeg.Guid) codec = c;
+            }
+            using (MemoryStream ms = new MemoryStream())
+            using (EncoderParameters p = new EncoderParameters(1))
+            {
+                p.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)quality);
+                bmp.Save(ms, codec, p);
+                return ms.ToArray();
             }
         }
 

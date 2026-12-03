@@ -25,6 +25,10 @@
 
 .PARAMETER EnableRdp
     Also enable Remote Desktop and its firewall rules (not available on Windows Home).
+
+.PARAMETER DisableScreenshots
+    Do not allow Home Assistant to take screenshots of the main monitor.
+    Run again without this switch to allow them again.
 #>
 [CmdletBinding()]
 param(
@@ -32,7 +36,8 @@ param(
     [string]$Key,
     [switch]$NewKey,
     [string]$RemoteAddress = "LocalSubnet",
-    [switch]$EnableRdp
+    [switch]$EnableRdp,
+    [switch]$DisableScreenshots
 )
 
 $ErrorActionPreference = "Stop"
@@ -61,7 +66,7 @@ $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if (-not (Test-Path $csc)) { $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework\v4.0.30319\csc.exe" }
 if (-not (Test-Path $csc)) { throw ".NET Framework 4 compiler not found: $csc" }
 
-$agentSources  = "Agent.cs", "HttpApi.cs", "SystemInfo.cs", "Power.cs", "HelperPipe.cs", "Native.cs"
+$agentSources  = "Agent.cs", "HttpApi.cs", "SystemInfo.cs", "Power.cs", "HelperPipe.cs", "Native.cs", "Hardware.cs"
 $helperSources = "Helper.cs"
 foreach ($f in $agentSources + $helperSources) {
     if (-not (Test-Path (Join-Path $SourceDir $f))) { throw "Source file missing: $f" }
@@ -88,7 +93,8 @@ $helperExe = Join-Path $InstallDir "ConductorHelper.exe"
 function Invoke-Csc([string]$target, [string]$out, [string[]]$sources) {
     $files = $sources | ForEach-Object { Join-Path $SourceDir $_ }
     $cscArgs = @("/nologo", "/optimize+", "/target:$target", "/out:$out",
-        "/r:System.dll", "/r:System.Core.dll", "/r:System.ServiceProcess.dll", "/r:System.Web.Extensions.dll") + $files
+        "/r:System.dll", "/r:System.Core.dll", "/r:System.ServiceProcess.dll", "/r:System.Web.Extensions.dll",
+        "/r:System.Management.dll", "/r:System.Drawing.dll") + $files
     $output = & $csc $cscArgs 2>&1
     if ($LASTEXITCODE -ne 0) {
         $output | ForEach-Object { Write-Host $_ }
@@ -98,6 +104,7 @@ function Invoke-Csc([string]$target, [string]$out, [string[]]$sources) {
 Invoke-Csc "exe" $agentExe $agentSources
 Invoke-Csc "winexe" $helperExe $helperSources
 
+New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir "logs") | Out-Null
 # Users may run the helper; only administrators may change the files.
 $acl = Get-Acl $InstallDir
 $acl.SetAccessRuleProtection($true, $false)
@@ -132,6 +139,7 @@ if ($Key) {
 }
 Set-ItemProperty -Path $RegistryPath -Name "Key" -Value $useKey -Type String
 Set-ItemProperty -Path $RegistryPath -Name "Port" -Value $Port -Type DWord
+Set-ItemProperty -Path $RegistryPath -Name "Screenshots" -Value ([int](-not $DisableScreenshots)) -Type DWord
 
 $regAcl = Get-Acl $RegistryPath
 $regAcl.SetAccessRuleProtection($true, $false)
@@ -206,3 +214,4 @@ Write-Host ("  Host: {0} ({1})" -f $env:COMPUTERNAME, ($ips -join ", "))
 Write-Host ("  Port: {0}" -f $Port)
 Write-Host ("  Key:  {0}" -f $useKey)
 Write-Host ""
+if ($DisableScreenshots) { Write-Host "Screenshots are disabled." } else { Write-Host "Screenshots are allowed (disable with -DisableScreenshots)." }

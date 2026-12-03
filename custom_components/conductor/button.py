@@ -27,6 +27,7 @@ async def async_setup_entry(
             ConductorPowerButton(coordinator, "restart"),
             ConductorPowerButton(coordinator, "abort"),
             ConductorWakeButton(coordinator),
+            ConductorStartButton(coordinator),
         ]
     )
 
@@ -57,6 +58,31 @@ class ConductorWakeButton(ConductorEntity, ButtonEntity):
     async def async_press(self) -> None:
         try:
             await self.coordinator.async_wake()
+        except (OSError, ValueError) as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="wake_failed",
+                translation_placeholders={"error": str(err)},
+            ) from err
+
+
+class ConductorStartButton(ConductorEntity, ButtonEntity):
+    """Starts the PC: power cycle with the plug if configured, otherwise Wake-on-LAN."""
+
+    def __init__(self, coordinator: ConductorCoordinator) -> None:
+        super().__init__(coordinator, "start")
+
+    @property
+    def available(self) -> bool:
+        manager = self.coordinator.power_manager
+        return manager is not None and (manager.plug_configured or self.coordinator.mac is not None)
+
+    async def async_press(self) -> None:
+        manager = self.coordinator.power_manager
+        if manager is None:
+            return
+        try:
+            await manager.async_start()
         except (OSError, ValueError) as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,

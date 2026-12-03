@@ -1,8 +1,9 @@
 # Conductor
 
-Überwacht und steuert Windows-PCs aus Home Assistant: Wer ist angemeldet, welche Programme und Fenster sind offen,
-wartet ein Dialog auf eine Eingabe? Nach Feierabend lassen sich die PCs aus der Ferne herunterfahren, neu starten
-oder per Wake-on-LAN wecken.
+Überwacht und steuert Windows-PCs aus Home Assistant: Systeminfos und Hardware, angemeldete Benutzer, offene
+Programme und Fenster, Dialoge, die auf eine Eingabe warten, und ein Screenshot des Hauptmonitors. Nach Feierabend
+lassen sich die PCs aus der Ferne herunterfahren, auf Wunsch erst, wenn bestimmte Programme geschlossen sind.
+Gestartet wird per Wake-on-LAN oder über eine schaltbare Steckdose.
 
 Conductor besteht aus zwei Teilen:
 
@@ -12,7 +13,7 @@ Conductor besteht aus zwei Teilen:
 | **Conductor Helper** (`windows/Helper.cs`) | unsichtbar in jeder Benutzersitzung | meldet Fenster und offene Dialoge an den Dienst |
 | **Integration** (`custom_components/conductor/`) | Home Assistant | Entitäten, Knöpfe, Aktion `conductor.power` |
 
-> **Stand 0.1.0:** neu aufgebaut. Die Windows-Teile werden bei jedem Push von GitHub Actions auf einem
+> **Stand 0.2.0:** neu aufgebaut. Die Windows-Teile werden bei jedem Push von GitHub Actions auf einem
 > Windows-Rechner übersetzt, installiert und abgefragt. Auf einem echten Arbeitsplatz-PC und in einem echten
 > Home Assistant ist Conductor noch nicht erprobt.
 
@@ -37,9 +38,10 @@ Optionen von `install.ps1`:
 | `-RemoteAddress 192.168.1.10` | nur diese Adresse darf zugreifen (Standard: `LocalSubnet`) |
 | `-NewKey` | neuen Schlüssel erzeugen |
 | `-EnableRdp` | Remotedesktop einschalten (nicht unter Windows Home) |
+| `-DisableScreenshots` | Home Assistant darf keine Screenshots machen |
 
 Erneut ausführen aktualisiert den Agent und behält den Schlüssel. Entfernen: `uninstall.ps1`.
-Protokoll: `C:\ProgramData\Conductor\agent.log`.
+Protokoll: `C:\Program Files\Conductor\logs\agent.log`.
 
 ## 2. Integration in Home Assistant
 
@@ -48,26 +50,59 @@ Home Assistant neu starten. Dann *Einstellungen → Geräte & Dienste → Integr
 Host, Port und Schlüssel eintragen.
 
 In den **Optionen** stellst du ein:
+
+**Herunterfahren**
 - **Überwachte Programme**, z. B. `excel, winword, notepad`
-- **Verzögerung beim Herunterfahren** (Standard 60 s, der Benutzer am PC sieht eine Warnung)
-- **Meldung am PC**
-- **Programme zwangsweise schließen** (Standard aus: ungespeicherte Arbeit hält das Herunterfahren auf)
-- **Broadcast-Adresse** für Wake-on-LAN
+- **Auf überwachte Programme warten**: Solange eines läuft, wird das Herunterfahren zurückgehalten.
+  **Höchstens warten** (0 = unbegrenzt), danach fährt der PC trotzdem herunter.
+- **Verzögerung** (Standard 60 s, der Benutzer am PC sieht eine Warnung) und **Meldung am PC**
+- **Programme zwangsweise schließen** (Standard aus: Ungespeichertes hält das Herunterfahren auf)
+
+**Screenshot**: Breite des Bildes.
+
+**Steckdose** (optional, z. B. eine Matter-Steckdose mit Leistungsmessung)
+- **Steckdose** (Switch-Entität) und **Leistungssensor**
+- **PC ist aus unter** … W und **Mindestens so lange darunter** … s
+- **Mindest-Auszeit**: so lange bleibt die Steckdose mindestens aus, damit sich das Netzteil entlädt
+- **Automatisch abschalten**: nach Herunterfahren über HA (Standard), immer oder nie
+- **Broadcast-Adresse** für Wake-on-LAN, falls keine Steckdose genutzt wird
+
+So läuft es ab: Nach dem Herunterfahren fällt der Verbrauch unter die Schwelle, und der Agent antwortet nicht mehr.
+Dann schaltet HA die Steckdose ab. **Starten** wartet, bis die Mindest-Auszeit vorbei ist, und schaltet die
+Steckdose ein. Im BIOS muss dafür "Restore on AC Power Loss" auf **Power On** stehen. Ist die Steckdose noch an
+und der PC im Standby, schaltet "Starten" sie aus, wartet und schaltet sie wieder ein. Die Sicherheitsregeln
+stehen in [docs/SICHERHEIT.md](docs/SICHERHEIT.md).
+
+## Karte
+
+Die Integration bringt eine eigene Karte mit, die ohne weitere Einrichtung verfügbar ist: Vorschaubild des
+Bildschirms, Zustand und die Knöpfe **Herunterfahren** und **Starten** (bei geplantem Herunterfahren zusätzlich
+**Abbrechen**).
+
+```yaml
+type: custom:conductor-card
+entity: camera.buero_pc_bildschirm   # irgendeine Entität des PCs
+refresh: 10                          # Sekunden zwischen zwei Screenshots
+```
 
 ## Entitäten
 
 | Entität | Inhalt |
 |---|---|
+| Energiezustand | An, Fährt herunter, Wartet auf Programme, Startet, Entlädt, Aus, Standby, Nicht erreichbar |
+| Bildschirm (Kamera) | Screenshot des Hauptmonitors (nur mit angemeldetem Benutzer, nicht bei gesperrtem Bildschirm) |
 | Online | Agent antwortet (bleibt verfügbar, wenn der PC aus ist) |
 | Benutzer angemeldet / Benutzer | aktive Sitzung, alle Sitzungen als Attribut |
 | Wartet auf Eingabe | ein Dialog blockiert ein Programm, mit Titel, Text und Knöpfen |
 | Offene Fenster | Anzahl, Liste als Attribut |
 | Überwachte Programme laufen | nur wenn Programme in den Optionen stehen |
 | Inaktiv seit | Zeit seit der letzten Eingabe |
-| CPU-Last, Arbeitsspeicher, Systemlaufwerk, Letzter Start, Betriebssystem | Systeminfos |
+| CPU-Last, Arbeitsspeicher belegt, Systemlaufwerk belegt, Läuft seit, Betriebssystem | Systeminfos |
+| Freier Speicher C:, D:, … | ein Sensor pro Laufwerk |
+| Prozessor, Arbeitsspeicher, Grafik, Modell, Laufwerkszustand | Hardware (Kerne, Module, Mainboard, BIOS, SSD/HDD, Zustand) |
 | Remotedesktop aktiviert / Remotedesktop-Sitzung | RDP-Zustand |
 | Herunterfahren geplant / Herunterfahren um | geplanter Termin |
-| Knöpfe | Herunterfahren, Neu starten, Herunterfahren abbrechen, Aufwecken |
+| Knöpfe | Herunterfahren, Neu starten, Herunterfahren abbrechen, Starten, Aufwecken (Wake-on-LAN) |
 
 Aktion für Automationen:
 
@@ -82,12 +117,12 @@ data:
 
 ## Sicherheit
 
-- Der Agent lauscht per HTTP auf Port 8765. Anfragen und Antworten sind mit HMAC-SHA256 und dem gemeinsamen
-  Schlüssel **signiert**, aber **nicht verschlüsselt**: Wer im Netz mithört, sieht Fenstertitel und
-  Benutzernamen, kann aber keine Befehle fälschen oder wiederholen.
+- Der Agent lauscht per HTTP auf Port 8765. Anfragen und Antworten sind mit HMAC-SHA256 **signiert** und mit
+  AES-256 **verschlüsselt**. Wer im Netz mithört, sieht weder Fenstertitel noch Screenshots und kann keine
+  Befehle fälschen oder wiederholen.
 - Die Uhren von Home Assistant und PC dürfen höchstens 5 Minuten voneinander abweichen.
-- Der Schlüssel liegt in `HKLM\SOFTWARE\Conductor`, lesbar nur für SYSTEM und Administratoren.
-- Die Firewall-Regel erlaubt standardmäßig nur das lokale Subnetz.
+- Wer Home Assistant bedienen darf, kann die PCs steuern und ihre Bildschirme sehen.
+- Ausführlich, mit bekannten Grenzen und Hinweisen zum Datenschutz: [docs/SICHERHEIT.md](docs/SICHERHEIT.md)
 
 ## Entwicklung
 
@@ -98,7 +133,7 @@ data:
 
 ## Geplant
 
-1. Auf einem echten PC testen und Fehler beheben.
+1. Auf einem echten PC testen und Fehler beheben (Liste in docs/SICHERHEIT.md).
 2. Sauberes Schließen: nur ausdrücklich freigegebene Dialoge (Fenstertitel und Knopftext) automatisch
    bestätigen. Unbekannte Dialoge bleiben offen, Home Assistant meldet sie.
 3. Fernsteuerung des laufenden Desktops aus Home Assistant heraus, ohne den Bildschirm am PC zu sperren.
