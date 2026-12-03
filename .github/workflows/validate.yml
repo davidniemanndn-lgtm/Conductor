@@ -39,8 +39,12 @@ jobs:
           ignore: brands
 
   windows:
-    name: Windows agent
-    runs-on: windows-latest
+    name: Windows agent (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -98,7 +102,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: screenshot
+          name: screenshot-${{ matrix.os }}
           path: screenshot.jpg
           if-no-files-found: ignore
 
