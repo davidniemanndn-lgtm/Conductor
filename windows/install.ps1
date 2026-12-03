@@ -94,7 +94,10 @@ function Invoke-Csc([string]$target, [string]$out, [string[]]$sources) {
     $files = $sources | ForEach-Object { Join-Path $SourceDir $_ }
     $cscArgs = @("/nologo", "/optimize+", "/target:$target", "/out:$out",
         "/r:System.dll", "/r:System.Core.dll", "/r:System.ServiceProcess.dll", "/r:System.Web.Extensions.dll",
-        "/r:System.Management.dll", "/r:System.Drawing.dll") + $files
+        "/r:System.Management.dll", "/r:System.Drawing.dll")
+    $icon = Join-Path $SourceDir "conductor.ico"
+    if (Test-Path $icon) { $cscArgs += "/win32icon:$icon" }
+    $cscArgs += $files
     $output = & $csc $cscArgs 2>&1
     if ($LASTEXITCODE -ne 0) {
         $output | ForEach-Object { Write-Host $_ }
