@@ -48,10 +48,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Files in windows/ are ASCII
+      - name: Text files in windows/ are ASCII
         shell: powershell
         run: |
-          $bad = Get-ChildItem windows -File | Where-Object {
+          $bad = Get-ChildItem windows -File | Where-Object { $_.Extension -ne ".ico" } | Where-Object {
             [IO.File]::ReadAllBytes($_.FullName) | Where-Object { $_ -gt 127 } | Select-Object -First 1
           }
           if ($bad) { $bad | ForEach-Object { Write-Host "Non-ASCII: $($_.Name)" }; exit 1 }

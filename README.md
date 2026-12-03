@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="custom_components/conductor/brand/dark_logo.png">
+    <img src="custom_components/conductor/brand/logo.png" alt="Conductor" width="420">
+  </picture>
+</p>
+
 # Conductor
 
 Überwacht und steuert Windows-PCs aus Home Assistant: Systeminfos und Hardware, angemeldete Benutzer, offene
