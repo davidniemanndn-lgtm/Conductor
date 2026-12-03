@@ -1,0 +1,30 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "waiting_for_input": { "default": "mdi:message-alert-outline" },
+      "shutdown_pending": { "default": "mdi:timer-outline" },
+      "remote_desktop_enabled": { "default": "mdi:remote-desktop" },
+      "watched_programs_running": { "default": "mdi:application-cog-outline" }
+    },
+    "sensor": {
+      "user": { "default": "mdi:account" },
+      "idle_time": { "default": "mdi:sleep" },
+      "windows": { "default": "mdi:dock-window" },
+      "cpu": { "default": "mdi:cpu-64-bit" },
+      "memory": { "default": "mdi:memory" },
+      "system_disk": { "default": "mdi:harddisk" },
+      "shutdown_at": { "default": "mdi:power-settings" },
+      "os": { "default": "mdi:microsoft-windows" },
+      "ip_address": { "default": "mdi:ip-network" },
+      "agent_version": { "default": "mdi:information-outline" }
+    },
+    "button": {
+      "shutdown": { "default": "mdi:power" },
+      "abort": { "default": "mdi:cancel" },
+      "wake": { "default": "mdi:power-on" }
+    }
+  },
+  "services": {
+    "power": { "service": "mdi:power" }
+  }
+}

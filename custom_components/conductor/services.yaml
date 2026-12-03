@@ -1,0 +1,31 @@
+power:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: conductor
+          multiple: true
+    action:
+      required: true
+      default: shutdown
+      selector:
+        select:
+          translation_key: action
+          options:
+            - shutdown
+            - restart
+            - abort
+    delay:
+      selector:
+        number:
+          min: 0
+          max: 86400
+          unit_of_measurement: s
+          mode: box
+    message:
+      selector:
+        text:
+    force:
+      selector:
+        boolean:

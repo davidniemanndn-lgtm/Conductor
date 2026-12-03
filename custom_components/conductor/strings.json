@@ -1,0 +1,193 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add PC",
+        "description": "Install the Conductor Agent on the PC with windows\\install.ps1. The script shows host, port and key.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "key": "Key"
+        },
+        "data_description": {
+          "host": "IP address or host name of the PC.",
+          "key": "Shown at the end of install.ps1."
+        }
+      },
+      "reconfigure": {
+        "title": "Change connection",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "key": "Key"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Key rejected",
+        "description": "The agent on {name} no longer accepts the key. Enter the current key.",
+        "data": {
+          "key": "Key"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot reach the agent. Is the PC on, the service running and port open in the firewall?",
+      "invalid_auth": "The key is wrong.",
+      "clock_skew": "The clocks of Home Assistant and the PC differ by more than 5 minutes.",
+      "unknown": "Unexpected error, see the log."
+    },
+    "abort": {
+      "already_configured": "This PC is already set up.",
+      "reauth_successful": "Key updated.",
+      "reconfigure_successful": "Connection updated.",
+      "wrong_device": "This address belongs to a different PC."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Options",
+        "data": {
+          "watched_programs": "Watched programs",
+          "shutdown_delay": "Shutdown delay",
+          "shutdown_message": "Message on the PC",
+          "force": "Force programs to close",
+          "broadcast_address": "Wake-on-LAN broadcast address"
+        },
+        "data_description": {
+          "watched_programs": "Process names separated by commas, e.g. excel, winword, notepad.",
+          "shutdown_delay": "Seconds the user at the PC has before it shuts down. The buttons use this value.",
+          "force": "Unsaved work is lost. Without this, programs with unsaved work can stop the shutdown."
+        }
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "online": {
+        "name": "Online"
+      },
+      "user_logged_in": {
+        "name": "User logged in"
+      },
+      "waiting_for_input": {
+        "name": "Waiting for input"
+      },
+      "shutdown_pending": {
+        "name": "Shutdown pending"
+      },
+      "remote_desktop_session": {
+        "name": "Remote desktop session"
+      },
+      "remote_desktop_enabled": {
+        "name": "Remote desktop enabled"
+      },
+      "watched_programs_running": {
+        "name": "Watched programs running"
+      }
+    },
+    "sensor": {
+      "user": {
+        "name": "User"
+      },
+      "idle_time": {
+        "name": "Idle time"
+      },
+      "windows": {
+        "name": "Open windows"
+      },
+      "cpu": {
+        "name": "CPU load"
+      },
+      "memory": {
+        "name": "Memory usage"
+      },
+      "system_disk": {
+        "name": "System drive usage"
+      },
+      "boot_time": {
+        "name": "Last boot"
+      },
+      "shutdown_at": {
+        "name": "Shutdown at"
+      },
+      "os": {
+        "name": "Operating system"
+      },
+      "ip_address": {
+        "name": "IP address"
+      },
+      "agent_version": {
+        "name": "Agent version"
+      }
+    },
+    "button": {
+      "shutdown": {
+        "name": "Shut down"
+      },
+      "restart": {
+        "name": "Restart"
+      },
+      "abort": {
+        "name": "Abort shutdown"
+      },
+      "wake": {
+        "name": "Wake up"
+      }
+    }
+  },
+  "exceptions": {
+    "unreachable": {
+      "message": "PC not reachable: {error}"
+    },
+    "clock_skew": {
+      "message": "The clocks of Home Assistant and the PC differ by more than 5 minutes."
+    },
+    "command_failed": {
+      "message": "Command failed: {error}"
+    },
+    "wake_failed": {
+      "message": "Wake-on-LAN failed: {error}"
+    },
+    "unknown_device": {
+      "message": "{device_id} is not a Conductor PC."
+    }
+  },
+  "services": {
+    "power": {
+      "name": "Shut down, restart or abort",
+      "description": "Sends a power command to one or more PCs.",
+      "fields": {
+        "device_id": {
+          "name": "PC",
+          "description": "The PCs to control."
+        },
+        "action": {
+          "name": "Action",
+          "description": "shutdown, restart or abort."
+        },
+        "delay": {
+          "name": "Delay",
+          "description": "Seconds until it happens. Default from the options."
+        },
+        "message": {
+          "name": "Message",
+          "description": "Shown to the user at the PC."
+        },
+        "force": {
+          "name": "Force",
+          "description": "Close programs even with unsaved work."
+        }
+      }
+    }
+  },
+  "selector": {
+    "action": {
+      "options": {
+        "shutdown": "Shut down",
+        "restart": "Restart",
+        "abort": "Abort"
+      }
+    }
+  }
+}
