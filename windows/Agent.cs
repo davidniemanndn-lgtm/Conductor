@@ -4,14 +4,13 @@ using System;
 using System.IO;
 using System.ServiceProcess;
 using System.Text;
-using System.Threading;
 using Microsoft.Win32;
 
 namespace Conductor
 {
     internal static class AgentInfo
     {
-        public const string Version = "0.1.0";
+        public const string Version = "0.2.0";
         public const string ServiceName = "ConductorAgent";
         public const string RegistryPath = @"SOFTWARE\Conductor";
         public const int DefaultPort = 8765;
@@ -21,6 +20,7 @@ namespace Conductor
     {
         public string Key;
         public int Port;
+        public bool Screenshots = true;
 
         public static AgentConfig Load()
         {
@@ -39,6 +39,8 @@ namespace Conductor
                 {
                     cfg.Port = (int)port;
                 }
+                object shots = key.GetValue("Screenshots");
+                if (shots is int) cfg.Screenshots = (int)shots != 0;
             }
             if (string.IsNullOrEmpty(cfg.Key) || cfg.Key.Length < 16)
             {
@@ -60,8 +62,10 @@ namespace Conductor
             {
                 if (path == null)
                 {
-                    string dir = Path.Combine(
-                        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Conductor");
+                    // Inside the install folder: only SYSTEM and administrators may write there.
+                    // (A folder under ProgramData is writable for users by default, which would allow
+                    // link tricks against a service that writes and renames files.)
+                    string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "logs");
                     Directory.CreateDirectory(dir);
                     path = Path.Combine(dir, "agent.log");
                 }
@@ -110,6 +114,7 @@ namespace Conductor
         private HelperPipe pipe;
         private SystemInfo info;
         private Power power;
+        private Hardware hardware;
 
         public void Start()
         {
@@ -117,17 +122,21 @@ namespace Conductor
             info = new SystemInfo();
             pipe = new HelperPipe();
             power = new Power();
-            api = new HttpApi(cfg, info, pipe, power);
+            hardware = new Hardware();
+            api = new HttpApi(cfg, info, pipe, power, hardware);
             info.Start();
+            hardware.Start();
             pipe.Start();
             api.Start();
-            Log.Info("Conductor Agent " + AgentInfo.Version + " listening on port " + cfg.Port);
+            Log.Info("Conductor Agent " + AgentInfo.Version + " listening on port " + cfg.Port +
+                (cfg.Screenshots ? "" : " (screenshots disabled)"));
         }
 
         public void Dispose()
         {
             if (api != null) api.Stop();
             if (pipe != null) pipe.Stop();
+            if (hardware != null) hardware.Stop();
             if (info != null) info.Stop();
             Log.Info("Conductor Agent stopped");
         }

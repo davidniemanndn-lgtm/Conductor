@@ -88,6 +88,21 @@ BINARY_SENSORS: tuple[ConductorBinarySensorDescription, ...] = (
         is_on_fn=lambda d, _: int((d.get("rdp") or {}).get("active_sessions") or 0) > 0,
     ),
     ConductorBinarySensorDescription(
+        key="disk_health",
+        device_class=BinarySensorDeviceClass.PROBLEM,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        is_on_fn=lambda d, _: any(
+            disk.get("health") in ("warning", "unhealthy")
+            for disk in (d.get("hardware") or {}).get("physical_disks") or []
+        ),
+        attrs_fn=lambda d, _: {
+            "disks": {
+                str(disk.get("model")): disk.get("health")
+                for disk in (d.get("hardware") or {}).get("physical_disks") or []
+            }
+        },
+    ),
+    ConductorBinarySensorDescription(
         key="remote_desktop_enabled",
         entity_category=EntityCategory.DIAGNOSTIC,
         is_on_fn=lambda d, _: bool((d.get("rdp") or {}).get("enabled")),

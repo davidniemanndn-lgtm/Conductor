@@ -6,7 +6,9 @@ Usage: python tests/windows_smoke.py <key> [port]
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import subprocess
 import pathlib
 import sys
 import time
@@ -34,7 +36,19 @@ async def main(key: str, port: int) -> None:
         client = ConductorClient(session, "127.0.0.1", port, key)
 
         async with session.get(f"http://127.0.0.1:{port}/") as resp:
-            check(resp.status == 200 and (await resp.text()).startswith("Conductor Agent"), "unsigned hello")
+            text = await resp.text()
+            check(resp.status == 200 and text.strip() == "Conductor Agent", "unsigned hello without version")
+
+        # Raw response must be encrypted (no plain JSON on the wire)
+        ts, nonce = str(int(time.time())), "rawcheck0123456789ab"
+        headers = {
+            "X-Conductor-Timestamp": ts,
+            "X-Conductor-Nonce": nonce,
+            "X-Conductor-Signature": sign(key, request_canonical("GET", "/api/v1/status", ts, nonce, b"")),
+        }
+        async with session.get(f"http://127.0.0.1:{port}/api/v1/status", headers=headers) as resp:
+            raw = await resp.read()
+            check(resp.headers.get("X-Conductor-Encrypted") == "1" and b"machine_id" not in raw, "body is encrypted")
 
         status = await client.status()
         print(json.dumps(status, indent=2, ensure_ascii=False)[:6000])
@@ -50,6 +64,28 @@ async def main(key: str, port: int) -> None:
         await asyncio.sleep(2.5)
         status = await client.status()
         check(status["cpu_percent"] is not None, f"cpu percent: {status['cpu_percent']}")
+
+        for _ in range(30):
+            if status.get("hardware"):
+                break
+            await asyncio.sleep(1)
+            status = await client.status()
+        hw = status.get("hardware") or {}
+        print("Hardware:", json.dumps(hw, indent=2))
+        check(bool(hw.get("cpu")) and bool(hw["cpu"][0].get("name")), "hardware: CPU name")
+        check((hw.get("memory") or {}).get("total", 0) > 0, "hardware: memory modules")
+
+        # Screenshot through the helper's command pipe
+        for _ in range(20):
+            if any(s.get("screen") for s in status["sessions"]):
+                break
+            await asyncio.sleep(1)
+            status = await client.status()
+        check(any(s.get("screen") for s in status["sessions"]), "helper command connection present")
+        shot = await client.screenshot(max_width=800)
+        jpeg = base64.b64decode(shot["data"])
+        check(jpeg[:2] == b"\xff\xd8" and shot["width"] <= 800, f"screenshot {shot['width']}x{shot['height']}, {len(jpeg)} bytes")
+        pathlib.Path("screenshot.jpg").write_bytes(jpeg)
 
         try:
             await ConductorClient(session, "127.0.0.1", port, "wrong-key-0123456789").status()
@@ -87,6 +123,19 @@ async def main(key: str, port: int) -> None:
         async with session.get(url, headers=headers) as resp:
             body = await resp.json()
             check(resp.status == 401 and body.get("error") == "clock_skew", "old timestamp rejected")
+
+        # Shutdown waits for a watched program
+        notepad = subprocess.Popen(["notepad.exe"])
+        await asyncio.sleep(2)
+        result = await client.power("shutdown", delay=3600, wait_for=["Notepad.exe"], max_wait=0)
+        sd = result["shutdown"]
+        check(sd["phase"] == "waiting_for_programs" and sd["waiting_for"] == ["notepad"], f"shutdown waits: {sd}")
+        notepad.kill()
+        await asyncio.sleep(7)
+        sd = (await client.status())["shutdown"]
+        check(sd["phase"] == "scheduled" and sd["at"], f"shutdown scheduled after program closed: {sd}")
+        result = await client.power("abort")
+        check(result["shutdown"]["pending"] is False, "aborted")
 
         # Shutdown far in the future, then abort right away.
         result = await client.power("shutdown", delay=3600, message="Conductor CI test")

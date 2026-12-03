@@ -38,7 +38,6 @@ Start-Sleep -Milliseconds 500
 if (Test-Path $InstallDir) { Remove-Item -Path $InstallDir -Recurse -Force }
 if (-not $KeepConfig) {
     Remove-Item -Path "HKLM:\SOFTWARE\Conductor" -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Item -Path (Join-Path $env:ProgramData "Conductor") -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host "Conductor Agent removed." -ForegroundColor Green

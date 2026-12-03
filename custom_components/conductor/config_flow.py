@@ -12,11 +12,17 @@ from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, OptionsFl
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.data_entry_flow import section
 from homeassistant.helpers.selector import (
     BooleanSelector,
+    EntitySelector,
+    EntitySelectorConfig,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -24,14 +30,31 @@ from homeassistant.helpers.selector import (
 
 from .api import ConductorAuthError, ConductorClient, ConductorConnectionError, ConductorError
 from .const import (
+    AUTO_OFF_AFTER_SHUTDOWN,
+    AUTO_OFF_ALWAYS,
+    AUTO_OFF_NEVER,
+    CONF_AUTO_OFF,
     CONF_BROADCAST,
     CONF_FORCE,
     CONF_KEY,
+    CONF_MAX_WAIT,
+    CONF_MIN_OFF_TIME,
+    CONF_PLUG,
+    CONF_POWER_HOLD,
+    CONF_POWER_SENSOR,
+    CONF_POWER_THRESHOLD,
+    CONF_SCREENSHOT_WIDTH,
     CONF_SHUTDOWN_DELAY,
     CONF_SHUTDOWN_MESSAGE,
+    CONF_WAIT_FOR_PROGRAMS,
     CONF_WATCHED_PROGRAMS,
+    DEFAULT_AUTO_OFF,
     DEFAULT_BROADCAST,
+    DEFAULT_MIN_OFF_TIME,
     DEFAULT_PORT,
+    DEFAULT_POWER_HOLD,
+    DEFAULT_POWER_THRESHOLD,
+    DEFAULT_SCREENSHOT_WIDTH,
     DEFAULT_SHUTDOWN_DELAY,
     DOMAIN,
     MAX_SHUTDOWN_DELAY,
@@ -140,36 +163,119 @@ class ConductorConfigFlow(ConfigFlow, domain=DOMAIN):
         return ConductorOptionsFlow()
 
 
+SECTION_SHUTDOWN = "shutdown"
+SECTION_SCREEN = "screen"
+SECTION_PLUG = "power_plug"
+
+SECTIONS: dict[str, tuple[str, ...]] = {
+    SECTION_SHUTDOWN: (
+        CONF_WATCHED_PROGRAMS,
+        CONF_WAIT_FOR_PROGRAMS,
+        CONF_MAX_WAIT,
+        CONF_SHUTDOWN_DELAY,
+        CONF_SHUTDOWN_MESSAGE,
+        CONF_FORCE,
+    ),
+    SECTION_SCREEN: (CONF_SCREENSHOT_WIDTH,),
+    SECTION_PLUG: (
+        CONF_PLUG,
+        CONF_POWER_SENSOR,
+        CONF_POWER_THRESHOLD,
+        CONF_POWER_HOLD,
+        CONF_MIN_OFF_TIME,
+        CONF_AUTO_OFF,
+        CONF_BROADCAST,
+    ),
+}
+
+
+def _seconds(maximum: int, unit: str = "s", step: float = 1) -> NumberSelector:
+    return NumberSelector(
+        NumberSelectorConfig(min=0, max=maximum, step=step, unit_of_measurement=unit, mode=NumberSelectorMode.BOX)
+    )
+
+
+def _suggested(options: Mapping[str, Any], key: str, default: Any = None) -> dict[str, Any]:
+    value = options.get(key, default)
+    return {"suggested_value": value} if value not in (None, "") else {}
+
+
+def _options_schema(o: Mapping[str, Any]) -> vol.Schema:
+    shutdown = vol.Schema(
+        {
+            vol.Optional(CONF_WATCHED_PROGRAMS, description=_suggested(o, CONF_WATCHED_PROGRAMS)): TextSelector(
+                TextSelectorConfig(multiline=True)
+            ),
+            vol.Required(CONF_WAIT_FOR_PROGRAMS, default=o.get(CONF_WAIT_FOR_PROGRAMS, True)): BooleanSelector(),
+            vol.Required(CONF_MAX_WAIT, default=o.get(CONF_MAX_WAIT, 0)): _seconds(7 * 24 * 60, "min"),
+            vol.Required(CONF_SHUTDOWN_DELAY, default=o.get(CONF_SHUTDOWN_DELAY, DEFAULT_SHUTDOWN_DELAY)): _seconds(
+                MAX_SHUTDOWN_DELAY
+            ),
+            vol.Optional(CONF_SHUTDOWN_MESSAGE, description=_suggested(o, CONF_SHUTDOWN_MESSAGE)): str,
+            vol.Required(CONF_FORCE, default=o.get(CONF_FORCE, False)): BooleanSelector(),
+        }
+    )
+    screen = vol.Schema(
+        {
+            vol.Required(CONF_SCREENSHOT_WIDTH, default=o.get(CONF_SCREENSHOT_WIDTH, DEFAULT_SCREENSHOT_WIDTH)): (
+                NumberSelector(
+                    NumberSelectorConfig(min=320, max=3840, step=16, unit_of_measurement="px", mode=NumberSelectorMode.BOX)
+                )
+            ),
+        }
+    )
+    plug = vol.Schema(
+        {
+            vol.Optional(CONF_PLUG, description=_suggested(o, CONF_PLUG)): EntitySelector(
+                EntitySelectorConfig(domain="switch")
+            ),
+            vol.Optional(CONF_POWER_SENSOR, description=_suggested(o, CONF_POWER_SENSOR)): EntitySelector(
+                EntitySelectorConfig(domain="sensor", device_class="power")
+            ),
+            vol.Required(CONF_POWER_THRESHOLD, default=o.get(CONF_POWER_THRESHOLD, DEFAULT_POWER_THRESHOLD)): (
+                _seconds(500, "W", 0.5)
+            ),
+            vol.Required(CONF_POWER_HOLD, default=o.get(CONF_POWER_HOLD, DEFAULT_POWER_HOLD)): _seconds(3600),
+            vol.Required(CONF_MIN_OFF_TIME, default=o.get(CONF_MIN_OFF_TIME, DEFAULT_MIN_OFF_TIME)): _seconds(3600),
+            vol.Required(CONF_AUTO_OFF, default=o.get(CONF_AUTO_OFF, DEFAULT_AUTO_OFF)): SelectSelector(
+                SelectSelectorConfig(
+                    options=[AUTO_OFF_AFTER_SHUTDOWN, AUTO_OFF_ALWAYS, AUTO_OFF_NEVER],
+                    translation_key=CONF_AUTO_OFF,
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Required(CONF_BROADCAST, default=o.get(CONF_BROADCAST, DEFAULT_BROADCAST)): str,
+        }
+    )
+    return vol.Schema(
+        {
+            vol.Required(SECTION_SHUTDOWN): section(shutdown, {"collapsed": False}),
+            vol.Required(SECTION_SCREEN): section(screen, {"collapsed": True}),
+            vol.Required(SECTION_PLUG): section(plug, {"collapsed": not o.get(CONF_PLUG)}),
+        }
+    )
+
+
 class ConductorOptionsFlow(OptionsFlow):
-    """Watched programs and shutdown defaults."""
+    """Shutdown behaviour, screenshot size and the power plug."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
         if user_input is not None:
-            data = dict(user_input)
+            data: dict[str, Any] = {}
+            for name in SECTIONS:
+                data.update(user_input.get(name) or {})
             data[CONF_WATCHED_PROGRAMS] = ", ".join(parse_program_list(data.get(CONF_WATCHED_PROGRAMS, "")))
-            data[CONF_SHUTDOWN_DELAY] = int(data.get(CONF_SHUTDOWN_DELAY, DEFAULT_SHUTDOWN_DELAY))
-            return self.async_create_entry(data=data)
+            for key in (CONF_SHUTDOWN_DELAY, CONF_MAX_WAIT, CONF_SCREENSHOT_WIDTH, CONF_POWER_HOLD, CONF_MIN_OFF_TIME):
+                if key in data:
+                    data[key] = int(data[key])
+            if data.get(CONF_PLUG) and not data.get(CONF_POWER_SENSOR) and data.get(CONF_AUTO_OFF) != AUTO_OFF_NEVER:
+                errors["base"] = "power_sensor_required"
+            else:
+                return self.async_create_entry(data=data)
 
-        o = self.config_entry.options
-        schema = vol.Schema(
-            {
-                vol.Optional(
-                    CONF_WATCHED_PROGRAMS,
-                    description={"suggested_value": o.get(CONF_WATCHED_PROGRAMS, "")},
-                ): TextSelector(TextSelectorConfig(multiline=True)),
-                vol.Required(
-                    CONF_SHUTDOWN_DELAY, default=o.get(CONF_SHUTDOWN_DELAY, DEFAULT_SHUTDOWN_DELAY)
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=0, max=MAX_SHUTDOWN_DELAY, step=1, unit_of_measurement="s", mode=NumberSelectorMode.BOX
-                    )
-                ),
-                vol.Optional(
-                    CONF_SHUTDOWN_MESSAGE,
-                    description={"suggested_value": o.get(CONF_SHUTDOWN_MESSAGE, "")},
-                ): str,
-                vol.Required(CONF_FORCE, default=o.get(CONF_FORCE, False)): BooleanSelector(),
-                vol.Required(CONF_BROADCAST, default=o.get(CONF_BROADCAST, DEFAULT_BROADCAST)): str,
-            }
+        return self.async_show_form(
+            step_id="init",
+            data_schema=_options_schema(self.config_entry.options),
+            errors=errors,
         )
-        return self.async_show_form(step_id="init", data_schema=schema)

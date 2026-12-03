@@ -11,6 +11,8 @@ from typing import Any
 
 from aiohttp import web
 
+from custom_components.conductor.api import decrypt, encrypt, encryption_key
+
 KEY = "test-key-0123456789abcdef"
 
 STATUS: dict[str, Any] = {
@@ -38,8 +40,26 @@ STATUS: dict[str, Any] = {
     ],
     "processes": [{"name": "EXCEL", "session": 1, "count": 1}, {"name": "explorer", "session": 1, "count": 1}],
     "rdp": {"enabled": True, "active_sessions": 0},
-    "shutdown": {"pending": False, "action": None, "at": None, "force": False},
+    "shutdown": {"pending": False, "action": None, "phase": None, "at": None, "force": False,
+                 "waiting_for": [], "wait_until": None},
+    "hardware": {
+        "cpu": [{"name": "Intel(R) Core(TM) i7-12700", "manufacturer": "GenuineIntel", "cores": 12, "threads": 20, "max_mhz": 2100}],
+        "memory": {"total": 17179869184, "modules": 2, "speed_mhz": 3200},
+        "system": {"manufacturer": "Dell Inc.", "model": "OptiPlex 7000"},
+        "board": {"manufacturer": "Dell Inc.", "product": "0ABC12"},
+        "bios": {"manufacturer": "Dell Inc.", "version": "1.20.0", "date": "2025-05-01"},
+        "gpus": [{"name": "Intel(R) UHD Graphics 770", "driver": "31.0.101.5186"}],
+        "physical_disks": [{"model": "Samsung SSD 980 1TB", "type": "SSD", "nvme": True, "size": 1000204886016, "health": "healthy"}],
+    },
+    "features": {"screenshots": True, "encryption": "aes-256-cbc"},
 }
+
+# 1x1 white JPEG
+JPEG_B64 = (
+    "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////"
+    "////////////////////////////////////////////////wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAA//EABQQAQAA"
+    "AAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AN//Z"
+)
 
 
 def _sign(key: str, text: str) -> str:
@@ -54,18 +74,24 @@ class FakeAgent:
         self.nonces: set[str] = set()
         self.clock_offset = 0
         self.tamper_response = False
+        self.screenshot_error: str | None = None
+        self.screenshot_calls = 0
+        self.enc_key = encryption_key(key)
         self.app = web.Application()
         self.app.router.add_route("*", "/{tail:.*}", self.handle)
 
     def _respond(self, status: int, payload: dict[str, Any], nonce: str | None) -> web.Response:
         body = json.dumps(payload).encode()
         headers = {}
+        if nonce and status != 401:
+            body = encrypt(self.enc_key, body)
+            headers["X-Conductor-Encrypted"] = "1"
         if nonce:
             sig = _sign(self.key, "\n".join(("response", nonce, str(status), hashlib.sha256(body).hexdigest())))
             headers["X-Conductor-Signature"] = sig
         if self.tamper_response:
-            body = body.replace(b"anna", b"evil")
-        return web.Response(status=status, body=body, headers=headers, content_type="application/json")
+            body = body[:-1] + bytes([body[-1] ^ 1])
+        return web.Response(status=status, body=body, headers=headers, content_type="application/octet-stream")
 
     async def handle(self, request: web.Request) -> web.Response:
         body = await request.read()
@@ -84,14 +110,26 @@ class FakeAgent:
 
         if request.method == "GET" and request.path == "/api/v1/status":
             return self._respond(200, self.status, nonce)
+        if request.method == "GET" and request.path == "/api/v1/screenshot":
+            self.screenshot_calls += 1
+            if self.screenshot_error:
+                return self._respond(409, {"error": self.screenshot_error}, nonce)
+            return self._respond(200, {"session": 1, "user": "anna", "format": "jpeg", "width": 1, "height": 1,
+                                       "data": JPEG_B64}, nonce)
         if request.method == "POST" and request.path == "/api/v1/power":
-            req = json.loads(body)
+            req = json.loads(decrypt(self.enc_key, body))
             self.power_calls.append(req)
+            running = {p["name"].lower() for p in self.status["processes"]}
+            waiting = [n for n in req.get("wait_for", []) if n in running]
             if req["action"] in ("shutdown", "restart"):
-                self.status["shutdown"] = {"pending": True, "action": req["action"], "at": "2026-12-03T18:00:00Z",
-                                           "force": req.get("force", False)}
+                self.status["shutdown"] = {
+                    "pending": True, "action": req["action"], "force": req.get("force", False),
+                    "phase": "waiting_for_programs" if waiting else "scheduled",
+                    "at": None if waiting else "2026-12-03T18:00:00Z",
+                    "waiting_for": waiting, "wait_until": None,
+                }
             elif req["action"] == "abort":
-                self.status["shutdown"] = {"pending": False, "action": None, "at": None, "force": False}
+                self.status["shutdown"] = copy.deepcopy(STATUS["shutdown"])
             else:
                 return self._respond(400, {"error": "invalid_action"}, nonce)
             return self._respond(200, {"ok": True, "shutdown": self.status["shutdown"]}, nonce)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import socket
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST
@@ -22,6 +22,9 @@ from .const import (
     DOMAIN,
     SCAN_INTERVAL,
 )
+
+if TYPE_CHECKING:
+    from .power import PowerManager
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -42,6 +45,7 @@ class ConductorCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             update_interval=SCAN_INTERVAL,
         )
         self.client = client
+        self.power_manager: PowerManager | None = None
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:

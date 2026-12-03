@@ -22,16 +22,20 @@ from .const import (
     ATTR_MESSAGE,
     CONF_FORCE,
     CONF_KEY,
+    CONF_MAX_WAIT,
     CONF_SHUTDOWN_DELAY,
     CONF_SHUTDOWN_MESSAGE,
+    CONF_WAIT_FOR_PROGRAMS,
     DEFAULT_SHUTDOWN_DELAY,
     DOMAIN,
     MAX_SHUTDOWN_DELAY,
     SERVICE_POWER,
 )
 from .coordinator import ConductorConfigEntry, ConductorCoordinator
+from .frontend import async_register_card
+from .power import PowerManager
 
-PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.BUTTON, Platform.SENSOR]
+PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.BUTTON, Platform.CAMERA, Platform.SENSOR]
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -75,6 +79,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             )
 
     hass.services.async_register(DOMAIN, SERVICE_POWER, handle_power, schema=POWER_SCHEMA)
+    await async_register_card(hass)
     return True
 
 
@@ -93,14 +98,26 @@ async def async_power(
         message = options.get(CONF_SHUTDOWN_MESSAGE) or None
     if force is None:
         force = bool(options.get(CONF_FORCE, False))
+    wait_for: list[str] = []
+    max_wait = 0
+    if action in ("shutdown", "restart") and options.get(CONF_WAIT_FOR_PROGRAMS, True):
+        wait_for = coordinator.watched_programs
+        max_wait = int(options.get(CONF_MAX_WAIT, 0)) * 60
     try:
-        await coordinator.client.power(action, delay=delay, message=message, force=force)
+        await coordinator.client.power(
+            action, delay=delay, message=message, force=force, wait_for=wait_for, max_wait=max_wait
+        )
     except ConductorError as err:
         raise HomeAssistantError(
             translation_domain=DOMAIN,
             translation_key="command_failed",
             translation_placeholders={"error": str(err)},
         ) from err
+    if coordinator.power_manager is not None:
+        if action == "shutdown":
+            coordinator.power_manager.shutdown_requested()
+        elif action == "abort":
+            coordinator.power_manager.shutdown_aborted()
     await coordinator.async_request_refresh()
 
 
@@ -117,6 +134,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConductorConfigEntry) ->
     if isinstance(coordinator.last_exception, ConfigEntryAuthFailed):
         raise coordinator.last_exception
     entry.runtime_data = coordinator
+    coordinator.power_manager = PowerManager(hass, coordinator)
+    await coordinator.power_manager.async_setup()
+    entry.async_on_unload(coordinator.power_manager.async_unload)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     options = dict(entry.options)

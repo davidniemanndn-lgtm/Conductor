@@ -1,14 +1,18 @@
 // Conductor Agent - HTTP API on http.sys (HttpListener).
 //
-// Every request and response is signed with HMAC-SHA256 using the shared key. The traffic is
-// NOT encrypted; the signature only proves who sent it and that it was not changed.
+// Every request and response is signed with HMAC-SHA256 using the shared key, and every body
+// is encrypted with AES-256-CBC (encrypt-then-MAC: the signature covers the encrypted bytes).
+//
+//   Encryption key: HMAC-SHA256(key, "conductor-encryption-v1"), body = IV(16) + ciphertext
 //
 // Request headers:
-//   X-Conductor-Timestamp: unix seconds (must be within +-300 s of the agent clock)
+//   X-Conductor-Timestamp: unix seconds (must be within +-300 s of the agent clock;
+//                          commands must also be newer than the start of the agent)
 //   X-Conductor-Nonce:     16..64 chars [A-Za-z0-9_-], never reused
-//   X-Conductor-Signature: hex(HMAC(key, METHOD \n PATH \n TIMESTAMP \n NONCE \n hex(SHA256(body))))
-// Response header:
+//   X-Conductor-Signature: hex(HMAC(key, METHOD \n PATH?QUERY \n TIMESTAMP \n NONCE \n hex(SHA256(body))))
+// Response headers:
 //   X-Conductor-Signature: hex(HMAC(key, "response" \n NONCE \n STATUS \n hex(SHA256(body))))
+//   X-Conductor-Encrypted: 1   (absent only on 401 answers, which carry no data)
 //
 // C# 5 / .NET Framework 4, ASCII only.
 using System;
@@ -31,19 +35,27 @@ namespace Conductor
         private readonly SystemInfo info;
         private readonly HelperPipe pipe;
         private readonly Power power;
+        private readonly Hardware hardware;
         private readonly byte[] keyBytes;
+        private readonly byte[] encKey;
+        private readonly long startUnix = UnixNow();
         private readonly HttpListener listener = new HttpListener();
         private readonly Dictionary<string, DateTime> nonces = new Dictionary<string, DateTime>();
         private Thread thread;
         private volatile bool running;
 
-        public HttpApi(AgentConfig config, SystemInfo info, HelperPipe pipe, Power power)
+        public HttpApi(AgentConfig config, SystemInfo info, HelperPipe pipe, Power power, Hardware hardware)
         {
             this.config = config;
             this.info = info;
             this.pipe = pipe;
             this.power = power;
+            this.hardware = hardware;
             keyBytes = Encoding.UTF8.GetBytes(config.Key);
+            using (HMACSHA256 h = new HMACSHA256(keyBytes))
+            {
+                encKey = h.ComputeHash(Encoding.UTF8.GetBytes("conductor-encryption-v1"));
+            }
         }
 
         public void Start()
@@ -102,7 +114,7 @@ namespace Conductor
                 if (req.HttpMethod == "GET" && path == "/")
                 {
                     // Unsigned hello, useful to check port and firewall from a browser.
-                    byte[] hello = Encoding.UTF8.GetBytes("Conductor Agent " + AgentInfo.Version + "\n");
+                    byte[] hello = Encoding.UTF8.GetBytes("Conductor Agent\n");
                     ctx.Response.ContentType = "text/plain; charset=utf-8";
                     ctx.Response.OutputStream.Write(hello, 0, hello.Length);
                     ctx.Response.Close();
@@ -128,9 +140,23 @@ namespace Conductor
                     return;
                 }
 
+                if (body.Length > 0)
+                {
+                    body = Decrypt(body);
+                    if (body == null)
+                    {
+                        Respond(ctx, 400, Error("invalid_body"), nonce);
+                        return;
+                    }
+                }
+
                 if (req.HttpMethod == "GET" && path == "/api/v1/status")
                 {
                     Respond(ctx, 200, BuildStatus(), nonce);
+                }
+                else if (req.HttpMethod == "GET" && path == "/api/v1/screenshot")
+                {
+                    HandleScreenshot(ctx, req, nonce);
                 }
                 else if (req.HttpMethod == "POST" && path == "/api/v1/power")
                 {
@@ -178,10 +204,21 @@ namespace Conductor
             int delay = ToInt(Get(req, "delay"), 0);
             string message = Get(req, "message") as string;
             bool force = Get(req, "force") is bool && (bool)Get(req, "force");
+            int maxWait = ToInt(Get(req, "max_wait"), 0);
+            List<string> waitFor = new List<string>();
+            System.Collections.IEnumerable names = Get(req, "wait_for") as System.Collections.IEnumerable;
+            if (names != null && !(names is string))
+            {
+                foreach (object n in names)
+                {
+                    string name = n as string;
+                    if (name != null) waitFor.Add(name);
+                }
+            }
 
             if (action == "shutdown" || action == "restart")
             {
-                power.Schedule(action == "restart", delay, message, force);
+                power.Schedule(action == "restart", delay, message, force, waitFor, maxWait);
             }
             else if (action == "abort")
             {
@@ -196,6 +233,69 @@ namespace Conductor
             result["ok"] = true;
             result["shutdown"] = power.State();
             Respond(ctx, 200, result, nonce);
+        }
+
+        // ---- Screenshot ----
+
+        private void HandleScreenshot(HttpListenerContext ctx, HttpListenerRequest req, string nonce)
+        {
+            if (!config.Screenshots)
+            {
+                Respond(ctx, 403, Error("screenshots_disabled"), nonce);
+                return;
+            }
+            int maxWidth = ParseInt(req.QueryString["max_width"], 1280, 160, 3840);
+            int quality = ParseInt(req.QueryString["quality"], 70, 20, 95);
+
+            // The screen at the PC: the active console session first, then any active session.
+            HashSet<int> available = pipe.CommandSessions();
+            SessionInfo target = null;
+            foreach (SessionInfo s in info.Sessions())
+            {
+                if (s.State != "active" || !available.Contains(s.Id)) continue;
+                if (target == null || (target.Remote && !s.Remote)) target = s;
+            }
+            if (target == null)
+            {
+                Respond(ctx, 409, Error("no_session"), nonce);
+                return;
+            }
+
+            Dictionary<string, object> cmd = new Dictionary<string, object>();
+            cmd["cmd"] = "screenshot";
+            cmd["max_width"] = maxWidth;
+            cmd["quality"] = quality;
+            Dictionary<string, object> reply = pipe.Request(target.Id, cmd, 15000);
+            if (reply == null)
+            {
+                Respond(ctx, 409, Error("helper_not_responding"), nonce);
+                return;
+            }
+            if (!(Get(reply, "ok") is bool) || !(bool)Get(reply, "ok"))
+            {
+                Dictionary<string, object> e = Error((Get(reply, "error") as string) ?? "screenshot_failed");
+                e["message"] = Get(reply, "message");
+                Respond(ctx, 409, e, nonce);
+                return;
+            }
+            Dictionary<string, object> result = new Dictionary<string, object>();
+            result["session"] = target.Id;
+            result["user"] = target.User;
+            result["format"] = Get(reply, "format");
+            result["width"] = Get(reply, "width");
+            result["height"] = Get(reply, "height");
+            result["screen_width"] = Get(reply, "screen_width");
+            result["screen_height"] = Get(reply, "screen_height");
+            result["data"] = Get(reply, "data");
+            result["time"] = SystemInfo.Iso(DateTime.UtcNow);
+            Respond(ctx, 200, result, nonce);
+        }
+
+        private static int ParseInt(string value, int fallback, int min, int max)
+        {
+            int v;
+            if (value == null || !int.TryParse(value, out v)) return fallback;
+            return Math.Max(min, Math.Min(max, v));
         }
 
         // ---- Status document ----
@@ -220,8 +320,10 @@ namespace Conductor
             s["memory"] = info.Memory();
             s["disks"] = info.Disks();
             s["network"] = info.Network();
+            s["hardware"] = hardware.Inventory;
 
             Dictionary<int, HelperReport> reports = pipe.Reports();
+            HashSet<int> commandSessions = pipe.CommandSessions();
             List<SessionInfo> sessions = info.Sessions();
             List<object> sessionList = new List<object>();
             List<object> windows = new List<object>();
@@ -241,6 +343,7 @@ namespace Conductor
                 d["idle_seconds"] = report != null && report.IdleSeconds.HasValue ? report.IdleSeconds : si.IdleSeconds;
                 d["logon_time"] = si.LogonTime;
                 d["helper"] = report != null;
+                d["screen"] = commandSessions.Contains(si.Id);
                 sessionList.Add(d);
                 if (si.Remote && si.State == "active") remoteSessions++;
 
@@ -267,6 +370,11 @@ namespace Conductor
             s["rdp"] = rdp;
 
             s["shutdown"] = power.State();
+
+            Dictionary<string, object> features = new Dictionary<string, object>();
+            features["screenshots"] = config.Screenshots;
+            features["encryption"] = "aes-256-cbc";
+            s["features"] = features;
             return s;
         }
 
@@ -287,6 +395,10 @@ namespace Conductor
 
             // Only checked after the signature so that strangers learn nothing about the clock.
             if (Math.Abs(UnixNow() - ts) > MaxClockSkewSeconds) return "clock_skew";
+
+            // The nonce memory is lost when the agent restarts. A command signed before the start
+            // could otherwise be replayed once (e.g. a restart right after a restart).
+            if (method != "GET" && ts < startUnix) return "stale_request";
 
             lock (nonces)
             {
@@ -315,6 +427,50 @@ namespace Conductor
                 if (!ok) return false;
             }
             return true;
+        }
+
+        private byte[] Encrypt(byte[] plain)
+        {
+            using (Aes aes = Aes.Create())
+            {
+                aes.Key = encKey;
+                aes.Mode = CipherMode.CBC;
+                aes.Padding = PaddingMode.PKCS7;
+                aes.GenerateIV();
+                using (ICryptoTransform t = aes.CreateEncryptor())
+                {
+                    byte[] cipher = t.TransformFinalBlock(plain, 0, plain.Length);
+                    byte[] result = new byte[16 + cipher.Length];
+                    Buffer.BlockCopy(aes.IV, 0, result, 0, 16);
+                    Buffer.BlockCopy(cipher, 0, result, 16, cipher.Length);
+                    return result;
+                }
+            }
+        }
+
+        private byte[] Decrypt(byte[] data)
+        {
+            if (data.Length < 32 || data.Length % 16 != 0) return null;
+            try
+            {
+                using (Aes aes = Aes.Create())
+                {
+                    aes.Key = encKey;
+                    aes.Mode = CipherMode.CBC;
+                    aes.Padding = PaddingMode.PKCS7;
+                    byte[] iv = new byte[16];
+                    Buffer.BlockCopy(data, 0, iv, 0, 16);
+                    aes.IV = iv;
+                    using (ICryptoTransform t = aes.CreateDecryptor())
+                    {
+                        return t.TransformFinalBlock(data, 16, data.Length - 16);
+                    }
+                }
+            }
+            catch (CryptographicException)
+            {
+                return null;
+            }
         }
 
         private string Sign(string canonical)
@@ -363,6 +519,12 @@ namespace Conductor
             HttpListenerResponse resp = ctx.Response;
             resp.StatusCode = status;
             resp.ContentType = "application/json; charset=utf-8";
+            if (nonce != null && status != 401)
+            {
+                body = Encrypt(body);
+                resp.ContentType = "application/octet-stream";
+                resp.Headers["X-Conductor-Encrypted"] = "1";
+            }
             if (nonce != null)
             {
                 resp.Headers["X-Conductor-Signature"] =
